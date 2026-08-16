@@ -35,7 +35,22 @@ export function createNoteActions(storage: StorageAdapter<Note>) {
     await storage.remove(id);
   }
 
-  return { addNote, updateNote, deleteNote };
+  // Was previously only reachable as a side effect of archiving a note's parent folder
+  // (createFolderActions.archiveFolder writes `archived` to note storage directly) — a
+  // standalone action, mirroring archiveTask/archiveRoutine/archiveFolder, so notes can
+  // be archived/restored independent of any folder.
+  async function archiveNote(id: string, archived: boolean): Promise<void> {
+    await storage.update(id, { archived });
+  }
+
+  // Mirrors pinTask/pinRoutine/pinFolder — Note was the only one of the four entity
+  // types missing a standalone pin action (updateNote's patch type covers `pinned` but
+  // had no dedicated wrapper).
+  async function pinNote(id: string, pinned: boolean): Promise<void> {
+    await storage.update(id, { pinned });
+  }
+
+  return { addNote, updateNote, deleteNote, archiveNote, pinNote };
 }
 
 function createId(): string {

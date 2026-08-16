@@ -27,11 +27,15 @@ export type Note = {
   archived?: boolean;
 };
 
+// defaultFolder is deliberately not ported from kaori-app's Profile type — its picker
+// sheet is dead/unreachable code there (nothing ever opens it), so there's nothing
+// working to mirror.
 export type Profile = {
   name: string;
   initial: string;
-  defaultFolder: string;
 };
+
+export const DEFAULT_PROFILE: Profile = { name: 'Mali', initial: 'm' };
 
 export type Task = {
   id: string;
