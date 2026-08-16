@@ -1,0 +1,21 @@
+{
+  "name": "kaori-core",
+  "version": "0.1.0",
+  "description": "Platform-agnostic types and business logic shared across Kaori apps (mobile, desktop).",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
