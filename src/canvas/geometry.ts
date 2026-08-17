@@ -197,16 +197,32 @@ export function hitTestTopmost(
   return null;
 }
 
-// Anything the box *touches*, not only what it fully contains — dragging a marquee
-// across a diagram should catch the shapes you swept over, not just the ones you
-// managed to enclose completely.
+// Anything the box overlaps at all. Not used for selection — see elementsEnclosedBy —
+// but the right test for viewport culling, where a partly-visible element still has to
+// be drawn.
 export function elementsInBox(elements: CanvasElement[], box: Bounds): CanvasElement[] {
   return elements.filter((el) => {
-    // World bounds, so a rotated element is caught where it's actually drawn rather than
-    // where its unrotated box would sit.
+    // World bounds, so a rotated element is measured where it's actually drawn rather
+    // than where its unrotated box would sit.
     const b = worldBoundsOf(el);
     return (
       b.x + b.w >= box.x && b.x <= box.x + box.w && b.y + b.h >= box.y && b.y <= box.y + box.h
+    );
+  });
+}
+
+// Only elements the box *completely* contains. This is what selection uses: a band that
+// grabbed everything it merely clipped would sweep up a long line or a wide text block
+// you only crossed the edge of, and picking those back off is worse than having to
+// enclose deliberately in the first place.
+export function elementsEnclosedBy(elements: CanvasElement[], box: Bounds): CanvasElement[] {
+  return elements.filter((el) => {
+    const b = worldBoundsOf(el);
+    return (
+      b.x >= box.x &&
+      b.y >= box.y &&
+      b.x + b.w <= box.x + box.w &&
+      b.y + b.h <= box.y + box.h
     );
   });
 }

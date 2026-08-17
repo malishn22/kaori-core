@@ -26,7 +26,7 @@ import {
 import type { ReorderMode } from './layers.js';
 import { reorder } from './layers.js';
 import {
-  elementsInBox,
+  elementsEnclosedBy,
   hitTestTopmost,
   normalizeElement,
   normalizeRect,
@@ -221,12 +221,13 @@ export function deleteElements(
   );
 }
 
-// Everything a band currently covers, resolved the way click selection resolves: labels
-// become their shape, and duplicates are collapsed (a labelled shape is caught twice —
-// once directly, once via its label).
+// Everything a band currently *encloses*, resolved the way click selection resolves:
+// labels become their shape, and duplicates are collapsed (a labelled shape is caught
+// twice — once directly, once via its label). Enclosure rather than overlap, so brushing
+// past a long line or a wide text block doesn't sweep it up by accident.
 function caughtByBand(elements: CanvasElement[], a: Point, b: Point): string[] {
   const box = normalizeRect(a, b);
-  const ids = elementsInBox(elements, box)
+  const ids = elementsEnclosedBy(elements, box)
     .map((el) =>
       isBoundText(el) && el.containerId
         ? (elements.find((c) => c.id === el.containerId) ?? el)
