@@ -146,27 +146,30 @@ function hitTestLocal(el: CanvasElement, p: Point, tol: number): boolean {
     return pointInBounds(boundsOf(el), p, tol);
   }
 
+  // A frame is the one thing whose interior stays click-through. It's a region drawn
+  // *around* other work, so a click inside it has to reach that work — you grab a frame
+  // by its border or its name.
+  if (el.kind === 'frame') {
+    if (!pointInBounds(boundsOf(el), p, grab)) return false;
+    const insideX = p.x > el.x + grab && p.x < el.x + el.w - grab;
+    const insideY = p.y > el.y + grab && p.y < el.y + el.h - grab;
+    return !(insideX && insideY);
+  }
+
   if (el.kind === 'ellipse') {
     const rx = el.w / 2;
     const ry = el.h / 2;
     if (rx <= 0 || ry <= 0) return pointInBounds(boundsOf(el), p, grab);
     const nx = (p.x - (el.x + rx)) / rx;
     const ny = (p.y - (el.y + ry)) / ry;
-    const d = nx * nx + ny * ny;
-    if (el.fill !== null) return d <= 1 + grab / Math.min(rx, ry);
-    // Unfilled: only the ring itself is grabbable, so you can click "through" an
-    // outlined shape to reach whatever sits inside it.
-    const outer = 1 + grab / Math.min(rx, ry);
-    const inner = Math.max(0, 1 - grab / Math.min(rx, ry));
-    return d <= outer * outer && d >= inner * inner;
+    // Solid regardless of fill. An unfilled shape used to be grabbable only on its ring,
+    // so you could click "through" it — but a shape you can see and can't click reads as
+    // broken far more often than the pass-through is useful.
+    return nx * nx + ny * ny <= 1 + grab / Math.min(rx, ry);
   }
 
-  // rect
-  if (!pointInBounds(boundsOf(el), p, grab)) return false;
-  if (el.fill !== null) return true;
-  const insideX = p.x > el.x + grab && p.x < el.x + el.w - grab;
-  const insideY = p.y > el.y + grab && p.y < el.y + el.h - grab;
-  return !(insideX && insideY);
+  // rect — likewise solid whether or not it carries a fill.
+  return pointInBounds(boundsOf(el), p, grab);
 }
 
 // Topmost = last in the array, since array order is z-order.
