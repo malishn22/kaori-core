@@ -51,6 +51,30 @@ test('a frame carries its contents when dragged', () => {
   assert.equal(carried.elements[1].frameId, frame.id, 'and is still a child');
 });
 
+test('a frame dragged over a shape captures it only once the drag ends', () => {
+  // The frame at 0,0..400x300 and a shape far outside it, at 600,600..700x700.
+  const { state, frame } = frameWithChild();
+  let s = drawShape(state, 'rect', p(600, 600), p(700, 700));
+  const outsider = s.elements[2];
+  assert.equal(outsider.frameId ?? null, null, 'starts outside');
+
+  // Grab a plain stretch of the frame's edge and sweep it over the outsider.
+  s = sceneReducer(s, { type: 'SELECT', ids: [frame.id] });
+  s = sceneReducer(s, { type: 'POINTER_DOWN', point: p(100, 0) });
+  assert.equal(s.drag?.kind, 'move', 'grabbing the frame is a move');
+  s = sceneReducer(s, { type: 'POINTER_MOVE', point: p(700, 650) });
+
+  // Mid-drag the outsider must NOT have been captured. If it is, the renderer clips it to
+  // the moving frame while it is not travelling with the frame (it isn't in drag.origin),
+  // so whatever hangs outside the frame vanishes as the frame sweeps past.
+  const midDrag = s.elements.find((el) => el.id === outsider.id);
+  assert.equal(midDrag.frameId ?? null, null, 'not captured mid-drag');
+
+  s = sceneReducer(s, { type: 'POINTER_UP' });
+  const dropped = s.elements.find((el) => el.id === outsider.id);
+  assert.equal(dropped.frameId, frame.id, 'captured once the frame is dropped on it');
+});
+
 test('a child dragged out is released, and dragged back in is recaptured', () => {
   const { state, frame, child } = frameWithChild();
 

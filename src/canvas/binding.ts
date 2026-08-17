@@ -99,24 +99,46 @@ export function layoutBoundText(
   return { lines: laid.lines, x: box.x, y, w: box.w, h: textHeight, containerHeight };
 }
 
-// Re-lays a container's existing label after the container moved or resized. Returns null
-// when there's nothing bound, so callers can skip without branching on the lookup.
-export function relayoutBoundText(
-  elements: CanvasElement[],
+// The label properties a layout depends on. Taking these as an object rather than four
+// positional arguments is what lets callers pass an element, or an element with a patch
+// applied, without restating each field — and puts the `verticalAlign ?? 'middle'`
+// default in one place instead of at every call site.
+export type BoundTextInput = {
+  text: string;
+  fontSize: number;
+  align: TextAlign;
+  verticalAlign?: VerticalAlign | null;
+};
+
+export function layoutBoundTextFor(
   container: ContainerElement,
-  measure: (text: TextElement) => MeasureText,
-): { text: TextElement; layout: BoundTextLayout } | null {
-  const text = boundTextOf(elements, container.id);
-  if (!text) return null;
-  return {
-    text,
-    layout: layoutBoundText(
-      container,
-      text.text,
-      text.fontSize,
-      text.align,
-      text.verticalAlign ?? 'middle',
-      measure(text),
-    ),
+  text: BoundTextInput,
+  measure: MeasureText,
+): BoundTextLayout {
+  return layoutBoundText(
+    container,
+    text.text,
+    text.fontSize,
+    text.align,
+    text.verticalAlign ?? 'middle',
+    measure,
+  );
+}
+
+// The patches a re-layout produces: the label's new geometry, plus the container's new
+// height when the text outgrew it. Returned as one map because they belong in a single
+// dispatch — splitting them would make a growing label two undo steps.
+export function boundTextPatches(
+  container: ContainerElement,
+  text: BoundTextInput & { id: string },
+  measure: MeasureText,
+): Record<string, Partial<TextElement> | Partial<ContainerElement>> {
+  const laid = layoutBoundTextFor(container, text, measure);
+  const patches: Record<string, Partial<TextElement> | Partial<ContainerElement>> = {
+    [text.id]: { lines: laid.lines, x: laid.x, y: laid.y, w: laid.w, h: laid.h },
   };
+  if (laid.containerHeight !== container.h) {
+    patches[container.id] = { h: laid.containerHeight };
+  }
+  return patches;
 }

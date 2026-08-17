@@ -7,6 +7,8 @@ import {
   hitTest,
   hitTestTopmost,
   innerBoxOf,
+  isLightFill,
+  labelStrokeFor,
   layoutBoundText,
   sceneReducer,
 } from '../dist/index.js';
@@ -356,4 +358,39 @@ test('the snap hint appears while an arrow is being drawn', () => {
   assert.notEqual(abandoned.bindingHint, null, 'set mid-draw');
   abandoned = sceneReducer(abandoned, { type: 'SET_TOOL', tool: 'select' });
   assert.equal(abandoned.bindingHint, null, 'switching tools clears it');
+});
+
+// --- keeping a label readable on a light fill --------------------------------
+
+test('a label on a light fill is drawn dark, and only when the fill is light', () => {
+  const { state, box, labelId } = labelledBox();
+  const labelOf = (s) => s.elements.find((el) => el.id === labelId);
+
+  // The default fill is null — there is nothing for the label to be unreadable against.
+  assert.equal(labelStrokeFor(labelOf(state), state.elements), null, 'no fill leaves the stroke');
+
+  const dark = sceneReducer(state, {
+    type: 'UPDATE_ELEMENTS',
+    patches: { [box.id]: { fill: 'ink4' } },
+  });
+  assert.equal(labelStrokeFor(labelOf(dark), dark.elements), null, 'a dark fill changes nothing');
+
+  const light = sceneReducer(state, {
+    type: 'UPDATE_ELEMENTS',
+    patches: { [box.id]: { fill: 'amber' } },
+  });
+  assert.equal(labelStrokeFor(labelOf(light), light.elements), 'paper', 'a light fill goes dark');
+
+  // The shape itself is not text, so it is never rewritten.
+  assert.equal(labelStrokeFor(box, light.elements), null, 'non-text is untouched');
+});
+
+test('light and dark fills are told apart, including custom colours', () => {
+  assert.equal(isLightFill('amber'), true);
+  assert.equal(isLightFill('paper2'), false);
+  assert.equal(isLightFill('ink4'), false);
+  assert.equal(isLightFill(null), false);
+  assert.equal(isLightFill('custom:#ffffff'), true);
+  assert.equal(isLightFill('custom:#fff'), true, 'short hex too');
+  assert.equal(isLightFill('custom:#101010'), false);
 });

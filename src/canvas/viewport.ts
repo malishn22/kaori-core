@@ -1,5 +1,4 @@
-import type { CanvasElement, Point, Viewport } from './types.js';
-import { boundsOfMany } from './geometry.js';
+import type { Point, Viewport } from './types.js';
 
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 8;
@@ -36,28 +35,4 @@ export function zoomAt(vp: Viewport, screen: Point, factor: number): Viewport {
 // zoom here keeps the content moving 1:1 with the pointer at every zoom level.
 export function panByScreen(vp: Viewport, dx: number, dy: number): Viewport {
   return { ...vp, x: vp.x + dx / vp.zoom, y: vp.y + dy / vp.zoom };
-}
-
-export function fitToContent(
-  elements: CanvasElement[],
-  viewW: number,
-  viewH: number,
-  padding = 64,
-): Viewport {
-  const bounds = boundsOfMany(elements);
-  if (!bounds || bounds.w === 0 || bounds.h === 0) {
-    // Nothing to fit (or a single zero-extent element) — center on it at 1:1 rather than
-    // dividing by a zero span.
-    const cx = bounds ? bounds.x : 0;
-    const cy = bounds ? bounds.y : 0;
-    return { zoom: 1, x: cx - viewW / 2, y: cy - viewH / 2 };
-  }
-  const zoom = clampZoom(
-    Math.min((viewW - padding * 2) / bounds.w, (viewH - padding * 2) / bounds.h),
-  );
-  return {
-    zoom,
-    x: bounds.x + bounds.w / 2 - viewW / 2 / zoom,
-    y: bounds.y + bounds.h / 2 - viewH / 2 / zoom,
-  };
 }

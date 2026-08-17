@@ -208,9 +208,3 @@ export function pruneBindings(elements: CanvasElement[]): CanvasElement[] {
   });
   return changed ? next : elements;
 }
-
-export function unbindArrow(el: CanvasElement): CanvasElement {
-  if (el.kind !== 'arrow') return el;
-  if (!el.startBinding && !el.endBinding) return el;
-  return { ...el, startBinding: null, endBinding: null };
-}

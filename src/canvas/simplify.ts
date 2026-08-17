@@ -62,10 +62,6 @@ export function simplifyPoints(points: number[], epsilon: number): number[] {
   return out;
 }
 
-export function quantize(value: number, step = 0.1): number {
-  return Math.round(value / step) * step;
-}
-
 export function quantizePoints(points: number[], step = 0.1): number[] {
   // Rounding the *result* of the division again kills the float noise that
   // `Math.round(v/0.1)*0.1` reintroduces (e.g. 8.200000000000001).
