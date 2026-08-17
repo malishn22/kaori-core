@@ -1,6 +1,7 @@
 import type { CanvasElement, Point, StrokeElement } from './types.js';
 import { isBoundText, isStrokeElement } from './types.js';
 import { routedPointsOf } from './routing.js';
+import { toLocalPoint } from './transform.js';
 
 export type Bounds = { x: number; y: number; w: number; h: number };
 
@@ -120,6 +121,14 @@ function distanceToPolyline(el: StrokeElement, p: Point): number {
 // `tol` is in scene units and should already account for zoom — the caller divides its
 // screen-space grab radius by viewport.zoom, so a thin line stays grabbable when zoomed out.
 export function hitTest(el: CanvasElement, p: Point, tol: number): boolean {
+  // Rotation is undone once, here, by moving the test point into the element's own frame.
+  // Everything below can then keep reasoning about an axis-aligned box — the alternative
+  // is teaching every shape's test about angles.
+  if (el.angle) return hitTestLocal(el, toLocalPoint(el, p), tol);
+  return hitTestLocal(el, p, tol);
+}
+
+function hitTestLocal(el: CanvasElement, p: Point, tol: number): boolean {
   const grab = tol + el.strokeWidth / 2;
 
   if (isStrokeElement(el)) {
@@ -171,10 +180,16 @@ export function hitTestTopmost(
 ): CanvasElement | null {
   for (let i = elements.length - 1; i >= 0; i -= 1) {
     const el = elements[i];
-    if (!hitTest(el, p, tol)) continue;
-    if (!isBoundText(el)) return el;
+    if (!isBoundText(el)) {
+      if (hitTest(el, p, tol)) return el;
+      continue;
+    }
+    // A label carries no angle of its own — it's drawn inside its container's rotation —
+    // so the test point has to be moved into the *container's* frame, not the label's.
     const container = elements.find((c) => c.id === el.containerId);
-    if (container) return container;
+    if (!container) continue;
+    const local = container.angle ? toLocalPoint(container, p) : p;
+    if (hitTest(el, local, tol)) return container;
   }
   return null;
 }

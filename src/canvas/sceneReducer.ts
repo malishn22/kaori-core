@@ -3,6 +3,25 @@ import { isBoundText, isContainer, isStrokeElement } from './types.js';
 import type { ElementStyle } from './factories.js';
 import { DEFAULT_STYLE, createBoundText, createForTool } from './factories.js';
 import { boundTextOf, innerBoxOf } from './binding.js';
+import type { ResizeHandle } from './transform.js';
+import {
+  HANDLE_HIT_PX,
+  endpointAt,
+  endpointPositions,
+  handleAt,
+  initialGrabAngle,
+  isLinear,
+  moveEndpoint,
+  resizeElement,
+  rotationFor,
+} from './transform.js';
+import {
+  BIND_DISTANCE_PX,
+  bindableAt,
+  bindingDirFor,
+  pruneBindings,
+  resolveArrowBindings,
+} from './arrowBinding.js';
 import type { ReorderMode } from './layers.js';
 import { reorder } from './layers.js';
 import { hitTestTopmost, normalizeElement, recomputeStrokeBounds } from './geometry.js';
@@ -31,7 +50,13 @@ type Drag =
       origin: Record<string, Point>;
       before: CanvasElement[];
       moved: boolean;
-    };
+    }
+  | { kind: 'resize'; id: string; handle: ResizeHandle; before: CanvasElement[]; moved: boolean }
+  // Lines and arrows are edited end-by-end instead of through a transform box.
+  | { kind: 'endpoint'; id: string; index: number; before: CanvasElement[]; moved: boolean }
+  // `grabOffset` is the angle between the pointer and the element's current rotation at
+  // the moment of grabbing, so the shape doesn't snap to the pointer on the first pixel.
+  | { kind: 'rotate'; id: string; grabOffset: number; before: CanvasElement[]; moved: boolean };
 
 // `before` is captured when the edit opens so an abandoned new text box can be removed
 // without leaving a bogus undo step behind.
@@ -46,6 +71,9 @@ export type SceneState = {
   draft: CanvasElement | null; // in-progress create, rendered separately from `elements`
   drag: Drag | null;
   textEdit: TextEdit | null;
+  // The shape an in-flight arrow end would attach to on release. Purely a rendering hint
+  // — the actual attachment is decided on POINTER_UP.
+  bindingHint: string | null;
   history: HistoryStacks;
 };
 
@@ -55,7 +83,9 @@ export type SceneAction =
   | { type: 'SET_STYLE'; patch: Partial<ElementStyle> }
   | { type: 'UPDATE_ELEMENTS'; patches: Record<string, Partial<CanvasElement>> }
   | { type: 'POINTER_DOWN'; point: Point; additive?: boolean }
-  | { type: 'POINTER_MOVE'; point: Point }
+  // `additive` doubles as the shift modifier mid-drag: aspect-lock while resizing,
+  // angle-snap while rotating.
+  | { type: 'POINTER_MOVE'; point: Point; additive?: boolean }
   | { type: 'POINTER_UP' }
   // Pan and zoom deliberately arrive as *screen* deltas rather than through POINTER_*:
   // panning changes the very transform that turns pointer positions into scene points,
@@ -81,11 +111,13 @@ export type SceneAction =
       y?: number;
       container?: { id: string; h: number };
     }
-  // Live container growth while a label is being typed. Deliberately outside history:
-  // one entry per keystroke would bury every other edit under a wall of undo steps. The
-  // whole edit is still one undo step, because COMMIT_TEXT restores from the snapshot
-  // taken when the edit opened — which predates every one of these.
-  | { type: 'SET_CONTAINER_HEIGHT'; id: string; h: number }
+  // Like UPDATE_ELEMENTS but deliberately outside history — for continuous, derived
+  // updates during a gesture: a shape growing as its label is typed, or a label
+  // re-wrapping as its shape is dragged bigger. One undo entry per keystroke or per
+  // pointer-move would bury every real edit. The gesture as a whole is still one undo
+  // step, because whatever ends it (COMMIT_TEXT, POINTER_UP) restores from a snapshot
+  // taken before any of these landed.
+  | { type: 'UPDATE_ELEMENTS_SILENT'; patches: Record<string, Partial<CanvasElement>> }
   | { type: 'CANCEL_TEXT' }
   | { type: 'REORDER'; mode: ReorderMode }
   | { type: 'UNDO' }
@@ -102,6 +134,7 @@ export function initialSceneState(scene?: CanvasScene): SceneState {
     draft: null,
     drag: null,
     textEdit: null,
+    bindingHint: null,
     history: EMPTY_HISTORY,
   };
 }
@@ -121,6 +154,67 @@ export function editingElement(state: SceneState): CanvasElement | null {
 
 function tolerance(vp: Viewport): number {
   return HIT_TOLERANCE_PX / vp.zoom;
+}
+
+function handleTolerance(vp: Viewport): number {
+  return HANDLE_HIT_PX / vp.zoom;
+}
+
+function bindTolerance(vp: Viewport): number {
+  return BIND_DISTANCE_PX / vp.zoom;
+}
+
+// Bound text is excluded: a label is resized and rotated by its container, never on its
+// own. Free text is rotatable but not resizable — it auto-sizes to its content, and the
+// panel's S/M/L/XL is how you change how big it is. Lines and arrows are excluded too,
+// handled by endpoint dragging instead (see isLinear).
+function isTransformable(el: CanvasElement): boolean {
+  return !isBoundText(el) && !isLinear(el);
+}
+
+// Attaches whichever ends of a freshly drawn arrow landed on a shape.
+function bindArrowEnds(
+  el: CanvasElement,
+  elements: CanvasElement[],
+  vp: Viewport,
+): CanvasElement {
+  if (el.kind !== 'arrow') return el;
+  const tol = bindTolerance(vp);
+  const ends = endpointPositions(el);
+  const start = bindableAt(elements, ends[0].point, tol, el.id);
+  const end = bindableAt(elements, ends[1].point, tol, el.id);
+  if (!start && !end) return el;
+  return {
+    ...el,
+    startBinding: start
+      ? { elementId: start.id, dir: bindingDirFor(start, ends[0].point) }
+      : null,
+    endBinding: end ? { elementId: end.id, dir: bindingDirFor(end, ends[1].point) } : null,
+  };
+}
+
+// Dragging an arrow bodily detaches it. Without this the reconcile pass would pull its
+// ends straight back to the shapes and the arrow would appear stuck — except when the
+// shape is being dragged along with it, which is the case where staying attached is
+// exactly right.
+function unbindDraggedArrows(
+  elements: CanvasElement[],
+  movedIds: Record<string, unknown>,
+): CanvasElement[] {
+  let changed = false;
+  const next = elements.map((el) => {
+    if (el.kind !== 'arrow' || !(el.id in movedIds)) return el;
+    const keepStart = el.startBinding && el.startBinding.elementId in movedIds;
+    const keepEnd = el.endBinding && el.endBinding.elementId in movedIds;
+    if ((el.startBinding ? keepStart : true) && (el.endBinding ? keepEnd : true)) return el;
+    changed = true;
+    return {
+      ...el,
+      startBinding: keepStart ? el.startBinding : null,
+      endBinding: keepEnd ? el.endBinding : null,
+    };
+  });
+  return changed ? next : elements;
 }
 
 // Applies the drag delta to a mid-create element. Rect/ellipse take the drag rectangle
@@ -154,7 +248,17 @@ function withoutMissing(ids: string[], elements: CanvasElement[]): string[] {
   return ids.filter((id) => elements.some((el) => el.id === id));
 }
 
+// Arrow attachments are reconciled after every action rather than at each site that
+// could move a shape (drag, resize, rotate, undo, redo, silent reflow...). One pass at
+// the boundary means an attachment cannot be left stale by a code path someone forgot.
 export function sceneReducer(state: SceneState, action: SceneAction): SceneState {
+  const next = baseReducer(state, action);
+  if (next === state) return state;
+  const elements = resolveArrowBindings(pruneBindings(next.elements));
+  return elements === next.elements ? next : { ...next, elements };
+}
+
+function baseReducer(state: SceneState, action: SceneAction): SceneState {
   switch (action.type) {
     case 'LOAD':
       return { ...initialSceneState(action.scene), tool: state.tool, style: state.style };
@@ -212,6 +316,68 @@ export function sceneReducer(state: SceneState, action: SceneAction): SceneState
         };
       }
 
+      // Transform handles are tested before anything else: they float above the drawing,
+      // and several sit *inside* their own element's bounds, so element hit-testing would
+      // swallow them and start a move instead.
+      const lone =
+        state.selectedIds.length === 1
+          ? (state.elements.find((el) => el.id === state.selectedIds[0]) ?? null)
+          : null;
+      if (lone && isLinear(lone)) {
+        const index = endpointAt(lone, action.point, handleTolerance(state.viewport));
+        if (index !== null) {
+          // Detach the moment the end is grabbed. The reconcile pass runs after every
+          // action, so an end that stayed bound would be dragged right back to its shape
+          // on the very next pointer move — the drag would feel stuck. Releasing over a
+          // shape re-attaches it.
+          const elements = state.elements.map((el) =>
+            el.id === lone.id && el.kind === 'arrow'
+              ? index === 0
+                ? { ...el, startBinding: null }
+                : { ...el, endBinding: null }
+              : el,
+          );
+          return {
+            ...state,
+            elements,
+            drag: {
+              kind: 'endpoint',
+              id: lone.id,
+              index,
+              // Snapshot from *before* the detach, so undo restores the attachment too.
+              before: state.elements,
+              moved: false,
+            },
+          };
+        }
+      } else if (lone && isTransformable(lone)) {
+        const grabbed = handleAt(lone, action.point, handleTolerance(state.viewport));
+        if (grabbed === 'rotate') {
+          return {
+            ...state,
+            drag: {
+              kind: 'rotate',
+              id: lone.id,
+              grabOffset: initialGrabAngle(lone, action.point),
+              before: state.elements,
+              moved: false,
+            },
+          };
+        }
+        if (grabbed) {
+          return {
+            ...state,
+            drag: {
+              kind: 'resize',
+              id: lone.id,
+              handle: grabbed,
+              before: state.elements,
+              moved: false,
+            },
+          };
+        }
+      }
+
       // Select tool. Precedence: hit an element → select + start moving it; miss →
       // clear the selection. Left-drag is never a pan, which is what keeps element
       // dragging and canvas panning from ever competing for the same gesture.
@@ -259,20 +425,108 @@ export function sceneReducer(state: SceneState, action: SceneAction): SceneState
         return { ...state, draft: extendDraft(state.draft, state.drag.start, action.point) };
       }
 
+      if (state.drag.kind === 'resize') {
+        const drag = state.drag;
+        return {
+          ...state,
+          drag: { ...drag, moved: true },
+          elements: state.elements.map((el) =>
+            el.id === drag.id
+              ? resizeElement(el, drag.handle, action.point, action.additive)
+              : el,
+          ),
+        };
+      }
+
+      if (state.drag.kind === 'endpoint') {
+        const drag = state.drag;
+        const target = state.elements.find((el) => el.id === drag.id);
+        if (!target || !isLinear(target)) return state;
+        const hint = bindableAt(state.elements, action.point, bindTolerance(state.viewport), drag.id);
+        return {
+          ...state,
+          drag: { ...drag, moved: true },
+          // Live feedback for what this end would attach to if released here.
+          bindingHint: hint?.id ?? null,
+          elements: state.elements.map((el) =>
+            el.id === drag.id ? moveEndpoint(target, drag.index, action.point) : el,
+          ),
+        };
+      }
+
+      if (state.drag.kind === 'rotate') {
+        const drag = state.drag;
+        return {
+          ...state,
+          drag: { ...drag, moved: true },
+          elements: state.elements.map((el) =>
+            el.id === drag.id
+              ? {
+                  ...el,
+                  angle: rotationFor(el, action.point, drag.grabOffset, action.additive),
+                  updatedAt: Date.now(),
+                }
+              : el,
+          ),
+        };
+      }
+
       const dx = action.point.x - state.drag.start.x;
       const dy = action.point.y - state.drag.start.y;
       if (dx === 0 && dy === 0) return state;
       const origin = state.drag.origin;
-      const elements = state.elements.map((el) => {
+      const moved = state.elements.map((el) => {
         const from = origin[el.id];
         return from ? { ...el, x: from.x + dx, y: from.y + dy } : el;
       });
-      return { ...state, elements, drag: { ...state.drag, moved: true } };
+      return {
+        ...state,
+        elements: unbindDraggedArrows(moved, origin),
+        drag: { ...state.drag, moved: true },
+      };
     }
 
     case 'POINTER_UP': {
       const drag = state.drag;
       if (!drag) return state;
+
+      if (drag.kind === 'endpoint') {
+        if (!drag.moved) return { ...state, drag: null, bindingHint: null };
+        // Attach or detach on release: the end is bound to whatever shape it was dropped
+        // on, and cleared when dropped on empty canvas. Dragging an end away from a shape
+        // is therefore how you detach — no separate gesture to learn.
+        const elements = state.elements.map((el) => {
+          if (el.id !== drag.id || el.kind !== 'arrow') return el;
+          const ends = endpointPositions(el);
+          const target = bindableAt(
+            state.elements,
+            ends[drag.index].point,
+            bindTolerance(state.viewport),
+            el.id,
+          );
+          // The drop position picks the side: drop near an edge and the arrow pins
+          // there; drop near the middle and it stays free to chase the other end.
+          const binding = target
+            ? { elementId: target.id, dir: bindingDirFor(target, ends[drag.index].point) }
+            : null;
+          return drag.index === 0
+            ? { ...el, startBinding: binding }
+            : { ...el, endBinding: binding };
+        });
+        return {
+          ...state,
+          elements,
+          drag: null,
+          bindingHint: null,
+          history: pushHistory(state.history, drag.before),
+        };
+      }
+
+      if (drag.kind === 'resize' || drag.kind === 'rotate') {
+        // A click on a handle that never moved shouldn't leave an undo step behind.
+        if (!drag.moved) return { ...state, drag: null };
+        return { ...state, drag: null, history: pushHistory(state.history, drag.before) };
+      }
 
       if (drag.kind === 'move') {
         if (!drag.moved) return { ...state, drag: null };
@@ -290,9 +544,12 @@ export function sceneReducer(state: SceneState, action: SceneAction): SceneState
       if (!state.draft) return { ...state, drag: null };
       const finished = finishDraft(state.draft, state.viewport.zoom);
       if (!finished) return { ...state, draft: null, drag: null };
+      // Attach either end that was drawn near a shape. Done on release rather than
+      // mid-drag so passing over a shape on the way somewhere else doesn't grab it.
+      const bound = bindArrowEnds(finished, state.elements, state.viewport);
       return {
         ...state,
-        elements: [...state.elements, finished],
+        elements: [...state.elements, bound],
         selectedIds: [finished.id],
         draft: null,
         drag: null,
@@ -446,13 +703,22 @@ export function sceneReducer(state: SceneState, action: SceneAction): SceneState
       };
     }
 
-    case 'SET_CONTAINER_HEIGHT': {
-      const target = state.elements.find((el) => el.id === action.id);
-      if (!target || !isContainer(target) || target.h === action.h) return state;
-      return {
-        ...state,
-        elements: state.elements.map((el) => (el.id === action.id ? { ...el, h: action.h } : el)),
-      };
+    case 'UPDATE_ELEMENTS_SILENT': {
+      const ids = Object.keys(action.patches);
+      if (ids.length === 0) return state;
+      let changed = false;
+      const elements = state.elements.map((el) => {
+        const patch = action.patches[el.id];
+        if (!patch) return el;
+        // Identity check so a redundant dispatch can't drive a re-render loop: these
+        // fire from effects that read the very state they write.
+        if (Object.entries(patch).every(([k, v]) => (el as Record<string, unknown>)[k] === v)) {
+          return el;
+        }
+        changed = true;
+        return { ...el, ...patch } as CanvasElement;
+      });
+      return changed ? { ...state, elements } : state;
     }
 
     case 'CANCEL_TEXT': {

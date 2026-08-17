@@ -41,6 +41,11 @@ type Base = {
   stroke: ColorToken;
   fill: ColorToken | null;
   strokeWidth: number; // scene units
+  // Clockwise radians about the element's own center. Stored as rotation rather than
+  // baked into the geometry so the element stays axis-aligned in its local frame: every
+  // existing bounds, wrap, and hit-test calculation keeps working untouched, and the
+  // rotation is non-destructive (spin it back to 0 and nothing has degraded).
+  angle?: number;
   // Optional so scenes written before dash existed still parse — absent reads as solid,
   // which means no upcast in serialize.ts and no schema version bump.
   dash?: DashStyle;
@@ -61,6 +66,19 @@ export type ContainerElement = RectElement | EllipseElement;
 export type LineElement = Base & { kind: 'line'; points: number[] };
 export type ArrowRoute = 'straight' | 'elbow';
 
+// Which shape an arrow end is attached to. Only the *identity* and an aim are stored —
+// the actual endpoint is recomputed from the shape's current position, size, and rotation,
+// so an attached arrow can never go stale no matter how its shape is manipulated.
+//
+// `dir` is where on the shape it attaches: a direction from the shape's center, in the
+// shape's own unrotated frame, captured from where the end was dropped. It's what lets you
+// pin an arrow to a specific side. Absent means auto-aim — the attachment point chases
+// whatever direction the other end lies in.
+export type ArrowBinding = {
+  elementId: string;
+  dir?: { x: number; y: number } | null;
+};
+
 // `route` changes how the same two endpoints are drawn, not what's stored: an elbow's
 // corner waypoints are derived on the fly (see routing.ts), so toggling the style is
 // instant and dragging an arrow out works identically either way. Optional, so arrows
@@ -70,6 +88,8 @@ export type ArrowElement = Base & {
   points: number[];
   head: 'end' | 'both';
   route?: ArrowRoute;
+  startBinding?: ArrowBinding | null;
+  endBinding?: ArrowBinding | null;
 };
 export type DrawElement = Base & { kind: 'draw'; points: number[] };
 
