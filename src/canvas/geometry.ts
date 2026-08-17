@@ -137,9 +137,12 @@ function hitTestLocal(el: CanvasElement, p: Point, tol: number): boolean {
     return distanceToPolyline(el, p) <= grab;
   }
 
-  if (el.kind === 'text') {
-    // Text is always solid to the pointer: an unfilled glyph box that only responds on
-    // its invisible border would be unselectable in practice.
+  if (el.kind === 'text' || el.kind === 'image') {
+    // Solid to the pointer across the whole box. Both paint their entire area, so the
+    // unfilled-shape rule below — where only the border responds, letting clicks pass
+    // through to whatever is behind — would make them nearly ungrabbable. Images carry
+    // `fill: null` (they have no fill of their own), so without this branch they fall
+    // through to the rect case and become click-through in the middle.
     return pointInBounds(boundsOf(el), p, tol);
   }
 
