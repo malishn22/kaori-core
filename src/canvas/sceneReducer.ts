@@ -227,15 +227,14 @@ export function deleteElements(
 // past a long line or a wide text block doesn't sweep it up by accident.
 function caughtByBand(elements: CanvasElement[], a: Point, b: Point): string[] {
   const box = normalizeRect(a, b);
-  const ids = elementsEnclosedBy(elements, box)
-    .map((el) =>
-      isBoundText(el) && el.containerId
-        ? (elements.find((c) => c.id === el.containerId) ?? el)
-        : el,
-    )
+  // Bound text is dropped outright rather than resolved to its container. Resolving it
+  // would mean a band drawn *inside* a shape, around only its label, selects the shape —
+  // even though the shape is nowhere near enclosed. Nothing is lost by dropping it: a
+  // shape's bounds contain its label, so any band that encloses the label's container
+  // catches that container directly.
+  return elementsEnclosedBy(elements, box)
     .filter((el) => !isBoundText(el))
     .map((el) => el.id);
-  return [...new Set(ids)];
 }
 
 function bindTolerance(vp: Viewport): number {
