@@ -73,7 +73,10 @@ type Drag =
   | { kind: 'endpoint'; id: string; index: number; before: CanvasElement[]; moved: boolean }
   // Rubber-band selection. Carries no `before` snapshot: selecting isn't an edit, so it
   // never belongs in history.
-  | { kind: 'marquee'; start: Point; current: Point; additive: boolean }
+  // `base` is the selection the band started from — needed because the caught set is
+  // recomputed from scratch on every move, so a shift-drag has to union against something
+  // stable rather than against its own previous result (which would only ever grow).
+  | { kind: 'marquee'; start: Point; current: Point; additive: boolean; base: string[] }
   // Elements are marked as the eraser passes over them and removed together on release,
   // so a sweep is one undo step and you can see what you're about to lose before you
   // commit to it.
@@ -216,6 +219,22 @@ export function deleteElements(
           : el,
       )
   );
+}
+
+// Everything a band currently covers, resolved the way click selection resolves: labels
+// become their shape, and duplicates are collapsed (a labelled shape is caught twice —
+// once directly, once via its label).
+function caughtByBand(elements: CanvasElement[], a: Point, b: Point): string[] {
+  const box = normalizeRect(a, b);
+  const ids = elementsInBox(elements, box)
+    .map((el) =>
+      isBoundText(el) && el.containerId
+        ? (elements.find((c) => c.id === el.containerId) ?? el)
+        : el,
+    )
+    .filter((el) => !isBoundText(el))
+    .map((el) => el.id);
+  return [...new Set(ids)];
 }
 
 function bindTolerance(vp: Viewport): number {
@@ -474,6 +493,7 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
             start: action.point,
             current: action.point,
             additive: !!action.additive,
+            base: action.additive ? state.selectedIds : [],
           },
         };
       }
@@ -543,7 +563,17 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       }
 
       if (state.drag.kind === 'marquee') {
-        return { ...state, drag: { ...state.drag, current: action.point } };
+        const drag = state.drag;
+        // Selection updates as the band moves rather than only on release — otherwise
+        // you're dragging blind and only find out what you caught once it's too late to
+        // adjust.
+        const caught = caughtByBand(state.elements, drag.start, action.point);
+        const ids = drag.additive ? [...new Set([...drag.base, ...caught])] : caught;
+        return {
+          ...state,
+          selectedIds: ids,
+          drag: { ...drag, current: action.point },
+        };
       }
 
       if (state.drag.kind === 'erase') {
@@ -618,22 +648,10 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       }
 
       if (drag.kind === 'marquee') {
-        const box = normalizeRect(drag.start, drag.current);
-        const caught = elementsInBox(state.elements, box)
-          // A label is never selected in its own right — it resolves to the shape it
-          // belongs to, the same rule click selection follows.
-          .map((el) =>
-            isBoundText(el) && el.containerId
-              ? (state.elements.find((c) => c.id === el.containerId) ?? el)
-              : el,
-          )
-          .filter((el) => !isBoundText(el))
-          .map((el) => el.id);
-        // Deduped: a labelled shape is caught twice — once directly, once via its label
-        // resolving back to it — and a repeated id would make it look multi-selected.
-        const unique = [...new Set(caught)];
-        const ids = drag.additive ? [...new Set([...state.selectedIds, ...unique])] : unique;
-        return { ...state, selectedIds: ids, drag: null };
+        // Nothing to compute: POINTER_MOVE has been keeping the selection current, so
+        // release only ends the gesture. A band that never moved leaves the selection
+        // cleared by POINTER_DOWN, which is what a plain click on empty canvas should do.
+        return { ...state, drag: null };
       }
 
       if (drag.kind === 'endpoint') {
