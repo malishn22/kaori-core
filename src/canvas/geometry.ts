@@ -1,7 +1,7 @@
 import type { CanvasElement, Point, StrokeElement } from './types.js';
 import { isBoundText, isStrokeElement } from './types.js';
 import { routedPointsOf } from './routing.js';
-import { toLocalPoint } from './transform.js';
+import { toLocalPoint, worldBoundsOf } from './transform.js';
 
 export type Bounds = { x: number; y: number; w: number; h: number };
 
@@ -194,12 +194,16 @@ export function hitTestTopmost(
   return null;
 }
 
+// Anything the box *touches*, not only what it fully contains — dragging a marquee
+// across a diagram should catch the shapes you swept over, not just the ones you
+// managed to enclose completely.
 export function elementsInBox(elements: CanvasElement[], box: Bounds): CanvasElement[] {
-  return elements.filter(
-    (el) =>
-      el.x + el.w >= box.x &&
-      el.x <= box.x + box.w &&
-      el.y + el.h >= box.y &&
-      el.y <= box.y + box.h,
-  );
+  return elements.filter((el) => {
+    // World bounds, so a rotated element is caught where it's actually drawn rather than
+    // where its unrotated box would sit.
+    const b = worldBoundsOf(el);
+    return (
+      b.x + b.w >= box.x && b.x <= box.x + box.w && b.y + b.h >= box.y && b.y <= box.y + box.h
+    );
+  });
 }

@@ -7,6 +7,8 @@ import type {
   DrawElement,
   EllipseElement,
   ElementKind,
+  FrameElement,
+  ImageElement,
   LineElement,
   Point,
   RectElement,
@@ -68,6 +70,11 @@ const STYLE_FIELDS: Record<ElementKind, (keyof ElementStyle)[]> = {
   // The two align fields are declared here but only *shown* for text inside a shape —
   // standalone text auto-grows to its longest line, so there's no box to align within.
   text: ['stroke', 'fontSize', 'fontFamily', 'align', 'verticalAlign'],
+  // An image draws its own pixels — none of the stroke/fill vocabulary applies to it.
+  image: [],
+  // A frame is chrome, not artwork: its border is drawn in a fixed muted tone so it
+  // stays legible as a boundary rather than competing with the work inside it.
+  frame: [],
 };
 
 export function styleFieldsFor(kind: ElementKind): (keyof ElementStyle)[] {
@@ -168,6 +175,43 @@ export function createBoundText(
     // A label centered in its shape is what people expect from a diagram box, regardless
     // of what the free-text default happens to be set to.
     align: 'center',
+  };
+}
+
+// Placed at its natural size, scaled down to fit `maxSize` so dropping a 4000px photo
+// doesn't fill the whole scene. Centred on the drop point, since that's where the user
+// aimed rather than where a corner should land.
+export function createImage(
+  style: ElementStyle,
+  at: Point,
+  file: { fileId: string; naturalW: number; naturalH: number },
+  maxSize = 420,
+): ImageElement {
+  const scale = Math.min(1, maxSize / Math.max(file.naturalW, file.naturalH));
+  const w = Math.max(file.naturalW * scale, 1);
+  const h = Math.max(file.naturalH * scale, 1);
+  return {
+    ...base(style, { x: at.x - w / 2, y: at.y - h / 2 }),
+    kind: 'image',
+    fill: null,
+    dash: 'solid',
+    w,
+    h,
+    fileId: file.fileId,
+    naturalW: file.naturalW,
+    naturalH: file.naturalH,
+  };
+}
+
+export function createFrame(style: ElementStyle, at: Point, index: number): FrameElement {
+  return {
+    ...base(style, at),
+    kind: 'frame',
+    fill: null,
+    dash: 'solid',
+    // Numbered on creation the way every design tool does it — an unnamed frame is
+    // harder to talk about than a boringly-named one.
+    name: `Frame ${index}`,
   };
 }
 

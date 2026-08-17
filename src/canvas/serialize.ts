@@ -7,7 +7,7 @@ export function emptyScene(): CanvasScene {
   return { version: SCENE_VERSION, elements: [], viewport: { ...DEFAULT_VIEWPORT } };
 }
 
-const KNOWN_KINDS: ElementKind[] = ['rect', 'ellipse', 'line', 'arrow', 'draw', 'text'];
+const KNOWN_KINDS: ElementKind[] = ['rect', 'ellipse', 'line', 'arrow', 'draw', 'text', 'image', 'frame'];
 
 function round(v: number, places: number): number {
   const f = 10 ** places;
@@ -56,6 +56,10 @@ function validElement(raw: unknown): raw is CanvasElement {
     if (!el.points.every(isFiniteNumber)) return false;
   }
   if (el.kind === 'text' && typeof el.text !== 'string') return false;
+  // An image without its file reference can never render — drop it rather than leaving
+  // an invisible, un-loadable rectangle in the scene.
+  if (el.kind === 'image' && typeof el.fileId !== 'string') return false;
+  if (el.kind === 'frame' && typeof el.name !== 'string') return false;
   return true;
 }
 

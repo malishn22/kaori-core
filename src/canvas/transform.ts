@@ -130,6 +130,24 @@ export function localHandlePositions(
   return RESIZE_HANDLES.map((handle) => ({ handle, point: localHandlePoint(el, handle) }));
 }
 
+// The axis-aligned box an element actually occupies on screen. For a rotated element
+// that's the box around its spun corners, which is bigger than its stored w/h — the
+// stored box is in the element's own frame, not the world's.
+export function worldBoundsOf(el: CanvasElement): {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+} {
+  if (!el.angle) return { x: el.x, y: el.y, w: el.w, h: el.h };
+  const corners = cornersOf(el);
+  const xs = corners.map((c) => c.x);
+  const ys = corners.map((c) => c.y);
+  const minX = Math.min(...xs);
+  const minY = Math.min(...ys);
+  return { x: minX, y: minY, w: Math.max(...xs) - minX, h: Math.max(...ys) - minY };
+}
+
 function localHandlePoint(el: CanvasElement, handle: ResizeHandle): Point {
   const midX = el.x + el.w / 2;
   const midY = el.y + el.h / 2;
@@ -222,7 +240,12 @@ export function resizeElement(
   let newW = Math.max(right - left, MIN_SIZE);
   let newH = Math.max(bottom - top, MIN_SIZE);
 
-  if (preserveAspect && el.w > 0 && el.h > 0 && CORNER_HANDLES.includes(handle)) {
+  // An image is aspect-locked by default and shift *frees* it — the reverse of a shape,
+  // where distorting is normal and locking is the exception. A stretched photo reads as
+  // a mistake, not a choice.
+  const lockAspect = el.kind === 'image' ? !preserveAspect : preserveAspect;
+
+  if (lockAspect && el.w > 0 && el.h > 0 && CORNER_HANDLES.includes(handle)) {
     // Fit the dragged box to the original ratio by taking the larger scale, so the shape
     // tracks the pointer on its dominant axis rather than lagging on both.
     const ratio = el.w / el.h;

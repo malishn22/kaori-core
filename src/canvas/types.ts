@@ -49,6 +49,9 @@ type Base = {
   // Optional so scenes written before dash existed still parse — absent reads as solid,
   // which means no upcast in serialize.ts and no schema version bump.
   dash?: DashStyle;
+  // The frame this element belongs to, if any. Derived from position rather than set by
+  // hand: an element is a frame's child when its centre sits inside the frame.
+  frameId?: string | null;
   opacity: number; // 0..1
   updatedAt: number; // epoch ms — 8 bytes serialized vs 26 for an ISO string
 };
@@ -59,6 +62,10 @@ export type RectElement = Base & { kind: 'rect'; radius: number; boundTextId?: s
 export type EllipseElement = Base & { kind: 'ellipse'; boundTextId?: string | null };
 
 export type ContainerElement = RectElement | EllipseElement;
+
+// A named region that owns what's inside it. Children move with it and are clipped to
+// its edges. Frames never nest — a frame is never another frame's child.
+export type FrameElement = Base & { kind: 'frame'; name: string };
 
 // `points` are a flat [x0,y0,x1,y1,…] array *local to* x/y, so moving a 200-point
 // stroke is a two-number edit rather than a full rewrite. Flat (not [x,y] pairs) saves
@@ -110,13 +117,26 @@ export type TextElement = Base & {
   verticalAlign?: 'top' | 'middle' | 'bottom';
 };
 
+// The bytes live outside the scene, in their own store keyed by `fileId` — a scene is
+// re-serialized on every debounced save, and inlining a multi-megabyte image would mean
+// rewriting it on every stroke. `w`/`h` are the placed size; `naturalW`/`naturalH` are
+// the source dimensions, kept so aspect ratio survives a resize.
+export type ImageElement = Base & {
+  kind: 'image';
+  fileId: string;
+  naturalW: number;
+  naturalH: number;
+};
+
 export type CanvasElement =
   | RectElement
   | EllipseElement
   | LineElement
   | ArrowElement
   | DrawElement
-  | TextElement;
+  | TextElement
+  | ImageElement
+  | FrameElement;
 
 export type ElementKind = CanvasElement['kind'];
 
@@ -166,4 +186,8 @@ export function isContainer(el: CanvasElement): el is ContainerElement {
 // can use it without the two modules importing each other.
 export function isBoundText(el: CanvasElement): el is TextElement {
   return el.kind === 'text' && !!el.containerId;
+}
+
+export function isFrame(el: CanvasElement): el is FrameElement {
+  return el.kind === 'frame';
 }

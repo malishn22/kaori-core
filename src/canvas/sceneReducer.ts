@@ -1,8 +1,9 @@
 import type { CanvasElement, CanvasScene, Point, Viewport } from './types.js';
-import { isBoundText, isContainer, isStrokeElement } from './types.js';
+import { isBoundText, isContainer, isFrame, isStrokeElement } from './types.js';
 import type { ElementStyle } from './factories.js';
-import { DEFAULT_STYLE, createBoundText, createForTool } from './factories.js';
+import { DEFAULT_STYLE, createBoundText, createForTool, createFrame } from './factories.js';
 import { boundTextOf, innerBoxOf } from './binding.js';
+import { reconcileFrames } from './frames.js';
 import type { ResizeHandle } from './transform.js';
 import {
   HANDLE_HIT_PX,
@@ -24,14 +25,30 @@ import {
 } from './arrowBinding.js';
 import type { ReorderMode } from './layers.js';
 import { reorder } from './layers.js';
-import { hitTestTopmost, normalizeElement, recomputeStrokeBounds } from './geometry.js';
+import {
+  elementsInBox,
+  hitTestTopmost,
+  normalizeElement,
+  normalizeRect,
+  recomputeStrokeBounds,
+} from './geometry.js';
 import { epsilonForZoom, simplifyPoints } from './simplify.js';
 import type { HistoryStacks } from './history.js';
 import { EMPTY_HISTORY, pushHistory, redo, undo } from './history.js';
 import { DEFAULT_VIEWPORT, panByScreen, zoomAt } from './viewport.js';
 import { emptyScene } from './serialize.js';
 
-export type CanvasTool = 'select' | 'hand' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'draw' | 'text';
+export type CanvasTool =
+  | 'select'
+  | 'hand'
+  | 'rect'
+  | 'ellipse'
+  | 'line'
+  | 'arrow'
+  | 'draw'
+  | 'text'
+  | 'eraser'
+  | 'frame';
 
 // Grab radius in *screen* pixels; converted to scene units against the current zoom so a
 // hairline stays clickable when zoomed out.
@@ -54,6 +71,13 @@ type Drag =
   | { kind: 'resize'; id: string; handle: ResizeHandle; before: CanvasElement[]; moved: boolean }
   // Lines and arrows are edited end-by-end instead of through a transform box.
   | { kind: 'endpoint'; id: string; index: number; before: CanvasElement[]; moved: boolean }
+  // Rubber-band selection. Carries no `before` snapshot: selecting isn't an edit, so it
+  // never belongs in history.
+  | { kind: 'marquee'; start: Point; current: Point; additive: boolean }
+  // Elements are marked as the eraser passes over them and removed together on release,
+  // so a sweep is one undo step and you can see what you're about to lose before you
+  // commit to it.
+  | { kind: 'erase'; ids: string[]; before: CanvasElement[] }
   // `grabOffset` is the angle between the pointer and the element's current rotation at
   // the moment of grabbing, so the shape doesn't snap to the pointer on the first pixel.
   | { kind: 'rotate'; id: string; grabOffset: number; before: CanvasElement[]; moved: boolean };
@@ -82,6 +106,9 @@ export type SceneAction =
   | { type: 'SET_TOOL'; tool: CanvasTool }
   | { type: 'SET_STYLE'; patch: Partial<ElementStyle> }
   | { type: 'UPDATE_ELEMENTS'; patches: Record<string, Partial<CanvasElement>> }
+  // Adds a fully-built element. Used for images, which can't be produced by a drag: the
+  // platform has to read the file and measure it before an element exists at all.
+  | { type: 'ADD_ELEMENT'; element: CanvasElement }
   | { type: 'POINTER_DOWN'; point: Point; additive?: boolean }
   // `additive` doubles as the shift modifier mid-drag: aspect-lock while resizing,
   // angle-snap while rotating.
@@ -120,6 +147,7 @@ export type SceneAction =
   | { type: 'UPDATE_ELEMENTS_SILENT'; patches: Record<string, Partial<CanvasElement>> }
   | { type: 'CANCEL_TEXT' }
   | { type: 'REORDER'; mode: ReorderMode }
+  | { type: 'RENAME_FRAME'; id: string; name: string }
   | { type: 'UNDO' }
   | { type: 'REDO' };
 
@@ -158,6 +186,36 @@ function tolerance(vp: Viewport): number {
 
 function handleTolerance(vp: Viewport): number {
   return HANDLE_HIT_PX / vp.zoom;
+}
+
+// Removes elements and repairs what pointed at them. Shared by the Delete key and the
+// eraser so the two can't drift apart on the fiddly parts.
+export function deleteElements(
+  elements: CanvasElement[],
+  ids: string[],
+): CanvasElement[] {
+  const doomed = new Set(ids);
+  // A frame takes its contents with it — the region and what's in it read as one object,
+  // so deleting the border and stranding the contents would surprise.
+  for (const el of elements) {
+    if (el.frameId && doomed.has(el.frameId)) doomed.add(el.id);
+  }
+  // A shape takes its label with it — a label with no container would be unselectable
+  // (hit-testing resolves bound text to its container) and therefore unreachable forever.
+  for (const el of elements) {
+    if (isBoundText(el) && el.containerId && doomed.has(el.containerId)) doomed.add(el.id);
+  }
+  return (
+    elements
+      .filter((el) => !doomed.has(el.id))
+      // The reverse case: a label deleted on its own leaves its container pointing at an
+      // id that no longer exists.
+      .map((el) =>
+        isContainer(el) && el.boundTextId && doomed.has(el.boundTextId)
+          ? { ...el, boundTextId: null }
+          : el,
+      )
+  );
 }
 
 function bindTolerance(vp: Viewport): number {
@@ -254,7 +312,7 @@ function withoutMissing(ids: string[], elements: CanvasElement[]): string[] {
 export function sceneReducer(state: SceneState, action: SceneAction): SceneState {
   const next = baseReducer(state, action);
   if (next === state) return state;
-  const elements = resolveArrowBindings(pruneBindings(next.elements));
+  const elements = reconcileFrames(resolveArrowBindings(pruneBindings(next.elements)));
   return elements === next.elements ? next : { ...next, elements };
 }
 
@@ -266,7 +324,7 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
     case 'SET_TOOL':
       // Abandons any in-flight draft rather than committing it — switching tools
       // mid-drag is a cancel, not a finish.
-      return { ...state, tool: action.tool, draft: null, drag: null };
+      return { ...state, tool: action.tool, draft: null, drag: null, bindingHint: null };
 
     // Defaults for the next element only — restyling a selection goes through
     // UPDATE_ELEMENTS instead. The two are separate because a text element's font size
@@ -276,6 +334,15 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
     // dispatches both, so one control change stays one undo step.
     case 'SET_STYLE':
       return { ...state, style: { ...state.style, ...action.patch } };
+
+    case 'ADD_ELEMENT':
+      return {
+        ...state,
+        elements: [...state.elements, action.element],
+        selectedIds: [action.element.id],
+        tool: 'select',
+        history: pushHistory(state.history, state.elements),
+      };
 
     case 'UPDATE_ELEMENTS': {
       const ids = Object.keys(action.patches);
@@ -292,6 +359,15 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
     case 'POINTER_DOWN': {
       if (state.tool === 'hand') return state;
 
+      if (state.tool === 'eraser') {
+        const hit = hitTestTopmost(state.elements, action.point, tolerance(state.viewport));
+        return {
+          ...state,
+          selectedIds: [],
+          drag: { kind: 'erase', ids: hit ? [hit.id] : [], before: state.elements },
+        };
+      }
+
       if (state.tool === 'text') {
         const el = createForTool('text', state.style, action.point);
         if (!el) return state;
@@ -306,7 +382,10 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       }
 
       if (state.tool !== 'select') {
-        const draft = createForTool(state.tool, state.style, action.point);
+        const draft =
+          state.tool === 'frame'
+            ? createFrame(state.style, action.point, state.elements.filter(isFrame).length + 1)
+            : createForTool(state.tool, state.style, action.point);
         if (!draft) return state;
         return {
           ...state,
@@ -383,7 +462,20 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       // dragging and canvas panning from ever competing for the same gesture.
       const hit = hitTestTopmost(state.elements, action.point, tolerance(state.viewport));
       if (!hit) {
-        return { ...state, selectedIds: action.additive ? state.selectedIds : [], drag: null };
+        // Empty canvas starts a rubber band. The old selection is dropped right away
+        // rather than on release, so it visibly clears the instant you press — holding
+        // it on screen through the drag would suggest the band is adding to it. Shift
+        // does mean exactly that, so it keeps the selection to union with later.
+        return {
+          ...state,
+          selectedIds: action.additive ? state.selectedIds : [],
+          drag: {
+            kind: 'marquee',
+            start: action.point,
+            current: action.point,
+            additive: !!action.additive,
+          },
+        };
       }
 
       let selectedIds: string[];
@@ -401,7 +493,10 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       for (const el of state.elements) {
         const dragged =
           selectedIds.includes(el.id) ||
-          (isBoundText(el) && !!el.containerId && selectedIds.includes(el.containerId));
+          (isBoundText(el) && !!el.containerId && selectedIds.includes(el.containerId)) ||
+          // A frame carries what it owns. This is the whole point of frames: drag the
+          // region and its contents travel with it.
+          (!!el.frameId && selectedIds.includes(el.frameId));
         if (dragged) origin[el.id] = { x: el.x, y: el.y };
       }
       return {
@@ -422,7 +517,16 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
 
       if (state.drag.kind === 'create') {
         if (!state.draft) return state;
-        return { ...state, draft: extendDraft(state.draft, state.drag.start, action.point) };
+        const draft = extendDraft(state.draft, state.drag.start, action.point);
+        // Same snap feedback as dragging an existing end — an arrow drawn from scratch
+        // binds on release exactly like one that was re-pointed, so it should say so
+        // while you're still deciding where to let go.
+        const hint =
+          draft.kind === 'arrow'
+            ? (bindableAt(state.elements, action.point, bindTolerance(state.viewport))?.id ??
+              null)
+            : null;
+        return { ...state, draft, bindingHint: hint };
       }
 
       if (state.drag.kind === 'resize') {
@@ -436,6 +540,17 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
               : el,
           ),
         };
+      }
+
+      if (state.drag.kind === 'marquee') {
+        return { ...state, drag: { ...state.drag, current: action.point } };
+      }
+
+      if (state.drag.kind === 'erase') {
+        const drag = state.drag;
+        const hit = hitTestTopmost(state.elements, action.point, tolerance(state.viewport));
+        if (!hit || drag.ids.includes(hit.id)) return state;
+        return { ...state, drag: { ...drag, ids: [...drag.ids, hit.id] } };
       }
 
       if (state.drag.kind === 'endpoint') {
@@ -490,6 +605,37 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
       const drag = state.drag;
       if (!drag) return state;
 
+      if (drag.kind === 'erase') {
+        // A sweep that touched nothing shouldn't leave an undo step behind, same as any
+        // other gesture that ended without changing anything.
+        if (drag.ids.length === 0) return { ...state, drag: null };
+        return {
+          ...state,
+          elements: deleteElements(state.elements, drag.ids),
+          drag: null,
+          history: pushHistory(state.history, drag.before),
+        };
+      }
+
+      if (drag.kind === 'marquee') {
+        const box = normalizeRect(drag.start, drag.current);
+        const caught = elementsInBox(state.elements, box)
+          // A label is never selected in its own right — it resolves to the shape it
+          // belongs to, the same rule click selection follows.
+          .map((el) =>
+            isBoundText(el) && el.containerId
+              ? (state.elements.find((c) => c.id === el.containerId) ?? el)
+              : el,
+          )
+          .filter((el) => !isBoundText(el))
+          .map((el) => el.id);
+        // Deduped: a labelled shape is caught twice — once directly, once via its label
+        // resolving back to it — and a repeated id would make it look multi-selected.
+        const unique = [...new Set(caught)];
+        const ids = drag.additive ? [...new Set([...state.selectedIds, ...unique])] : unique;
+        return { ...state, selectedIds: ids, drag: null };
+      }
+
       if (drag.kind === 'endpoint') {
         if (!drag.moved) return { ...state, drag: null, bindingHint: null };
         // Attach or detach on release: the end is bound to whatever shape it was dropped
@@ -541,9 +687,9 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
         };
       }
 
-      if (!state.draft) return { ...state, drag: null };
+      if (!state.draft) return { ...state, drag: null, bindingHint: null };
       const finished = finishDraft(state.draft, state.viewport.zoom);
-      if (!finished) return { ...state, draft: null, drag: null };
+      if (!finished) return { ...state, draft: null, drag: null, bindingHint: null };
       // Attach either end that was drawn near a shape. Done on release rather than
       // mid-drag so passing over a shape on the way somewhere else doesn't grab it.
       const bound = bindArrowEnds(finished, state.elements, state.viewport);
@@ -553,6 +699,7 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
         selectedIds: [finished.id],
         draft: null,
         drag: null,
+        bindingHint: null,
         // Returning to the select tool after each shape matches every drawing app the
         // muscle memory comes from, and makes "draw one thing, then move it" the
         // one-gesture-each default.
@@ -575,25 +722,22 @@ function baseReducer(state: SceneState, action: SceneAction): SceneState {
 
     case 'DELETE_SELECTED': {
       if (state.selectedIds.length === 0) return state;
-      const doomed = new Set(state.selectedIds);
-      // Deleting a shape takes its label with it — a label with no container would be
-      // unselectable (hit-testing skips bound text) and therefore unreachable forever.
-      for (const el of state.elements) {
-        if (isBoundText(el) && el.containerId && doomed.has(el.containerId)) doomed.add(el.id);
-      }
-      const elements = state.elements
-        .filter((el) => !doomed.has(el.id))
-        // The reverse case: a label deleted on its own leaves the container pointing at
-        // an id that no longer exists.
-        .map((el) =>
-          isContainer(el) && el.boundTextId && doomed.has(el.boundTextId)
-            ? { ...el, boundTextId: null }
-            : el,
-        );
       return {
         ...state,
-        elements,
+        elements: deleteElements(state.elements, state.selectedIds),
         selectedIds: [],
+        history: pushHistory(state.history, state.elements),
+      };
+    }
+
+    case 'RENAME_FRAME': {
+      const target = state.elements.find((el) => el.id === action.id);
+      if (!target || !isFrame(target) || target.name === action.name) return state;
+      return {
+        ...state,
+        elements: state.elements.map((el) =>
+          el.id === action.id ? { ...el, name: action.name } : el,
+        ),
         history: pushHistory(state.history, state.elements),
       };
     }
