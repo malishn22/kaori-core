@@ -1,0 +1,190 @@
+import type { CanvasElement, Point, StrokeElement } from './types.js';
+import { isBoundText, isStrokeElement } from './types.js';
+import { routedPointsOf } from './routing.js';
+
+export type Bounds = { x: number; y: number; w: number; h: number };
+
+export function normalizeRect(a: Point, b: Point): Bounds {
+  return {
+    x: Math.min(a.x, b.x),
+    y: Math.min(a.y, b.y),
+    w: Math.abs(b.x - a.x),
+    h: Math.abs(b.y - a.y),
+  };
+}
+
+export function boundsOf(el: CanvasElement): Bounds {
+  return { x: el.x, y: el.y, w: el.w, h: el.h };
+}
+
+export function boundsOfMany(elements: CanvasElement[]): Bounds | null {
+  if (elements.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const el of elements) {
+    minX = Math.min(minX, el.x);
+    minY = Math.min(minY, el.y);
+    maxX = Math.max(maxX, el.x + el.w);
+    maxY = Math.max(maxY, el.y + el.h);
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+// Re-anchors a stroke so its points stay local to x/y with a zero-based origin, and
+// refreshes w/h. Called once at the end of a create-drag, never per pointer move —
+// shifting every point on each move would make a long stroke quadratic.
+export function recomputeStrokeBounds<T extends StrokeElement>(el: T): T {
+  const pts = el.points;
+  if (pts.length < 2) return el;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i += 2) {
+    minX = Math.min(minX, pts[i]);
+    maxX = Math.max(maxX, pts[i]);
+    minY = Math.min(minY, pts[i + 1]);
+    maxY = Math.max(maxY, pts[i + 1]);
+  }
+  const shifted = new Array<number>(pts.length);
+  for (let i = 0; i < pts.length; i += 2) {
+    shifted[i] = pts[i] - minX;
+    shifted[i + 1] = pts[i + 1] - minY;
+  }
+  return {
+    ...el,
+    x: el.x + minX,
+    y: el.y + minY,
+    w: maxX - minX,
+    h: maxY - minY,
+    points: shifted,
+  };
+}
+
+// Collapses a mid-drag element with negative extents (dragged up and/or left) into a
+// normalized one. Strokes go through recomputeStrokeBounds instead — their extents come
+// from the points, not from the drag rectangle.
+export function normalizeElement(el: CanvasElement): CanvasElement {
+  if (isStrokeElement(el)) return recomputeStrokeBounds(el);
+  if (el.w >= 0 && el.h >= 0) return el;
+  return {
+    ...el,
+    x: el.w < 0 ? el.x + el.w : el.x,
+    y: el.h < 0 ? el.y + el.h : el.y,
+    w: Math.abs(el.w),
+    h: Math.abs(el.h),
+  };
+}
+
+export function translate<T extends CanvasElement>(el: T, dx: number, dy: number): T {
+  return { ...el, x: el.x + dx, y: el.y + dy, updatedAt: Date.now() };
+}
+
+function pointInBounds(b: Bounds, p: Point, tol: number): boolean {
+  return (
+    p.x >= b.x - tol && p.x <= b.x + b.w + tol && p.y >= b.y - tol && p.y <= b.y + b.h + tol
+  );
+}
+
+function distanceToSegment(p: Point, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  // Degenerate segment (a repeated point) — fall through to a plain point distance
+  // rather than dividing by zero.
+  const t = lenSq === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / lenSq));
+  const cx = ax + t * dx;
+  const cy = ay + t * dy;
+  return Math.hypot(p.x - cx, p.y - cy);
+}
+
+function distanceToPolyline(el: StrokeElement, p: Point): number {
+  // Routed, not stored: clicking an elbow arrow has to follow the visible corner rather
+  // than the straight line between its endpoints.
+  const pts = routedPointsOf(el);
+  if (pts.length < 4) {
+    return pts.length === 2 ? Math.hypot(p.x - (el.x + pts[0]), p.y - (el.y + pts[1])) : Infinity;
+  }
+  let best = Infinity;
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    best = Math.min(
+      best,
+      distanceToSegment(p, el.x + pts[i], el.y + pts[i + 1], el.x + pts[i + 2], el.y + pts[i + 3]),
+    );
+  }
+  return best;
+}
+
+// `tol` is in scene units and should already account for zoom — the caller divides its
+// screen-space grab radius by viewport.zoom, so a thin line stays grabbable when zoomed out.
+export function hitTest(el: CanvasElement, p: Point, tol: number): boolean {
+  const grab = tol + el.strokeWidth / 2;
+
+  if (isStrokeElement(el)) {
+    // Cheap AABB reject before the per-segment scan.
+    if (!pointInBounds(boundsOf(el), p, grab)) return false;
+    return distanceToPolyline(el, p) <= grab;
+  }
+
+  if (el.kind === 'text') {
+    // Text is always solid to the pointer: an unfilled glyph box that only responds on
+    // its invisible border would be unselectable in practice.
+    return pointInBounds(boundsOf(el), p, tol);
+  }
+
+  if (el.kind === 'ellipse') {
+    const rx = el.w / 2;
+    const ry = el.h / 2;
+    if (rx <= 0 || ry <= 0) return pointInBounds(boundsOf(el), p, grab);
+    const nx = (p.x - (el.x + rx)) / rx;
+    const ny = (p.y - (el.y + ry)) / ry;
+    const d = nx * nx + ny * ny;
+    if (el.fill !== null) return d <= 1 + grab / Math.min(rx, ry);
+    // Unfilled: only the ring itself is grabbable, so you can click "through" an
+    // outlined shape to reach whatever sits inside it.
+    const outer = 1 + grab / Math.min(rx, ry);
+    const inner = Math.max(0, 1 - grab / Math.min(rx, ry));
+    return d <= outer * outer && d >= inner * inner;
+  }
+
+  // rect
+  if (!pointInBounds(boundsOf(el), p, grab)) return false;
+  if (el.fill !== null) return true;
+  const insideX = p.x > el.x + grab && p.x < el.x + el.w - grab;
+  const insideY = p.y > el.y + grab && p.y < el.y + el.h - grab;
+  return !(insideX && insideY);
+}
+
+// Topmost = last in the array, since array order is z-order.
+//
+// Text bound to a shape never selects itself — it resolves to its container. A label is
+// part of the shape, not a separate object, and hitting it directly would make a labelled
+// box unselectable since the text sits on top of it. Resolving (rather than skipping)
+// matters for an unfilled shape, whose interior is deliberately click-through: skipping
+// would mean clicking straight through visible text and selecting nothing at all.
+export function hitTestTopmost(
+  elements: CanvasElement[],
+  p: Point,
+  tol: number,
+): CanvasElement | null {
+  for (let i = elements.length - 1; i >= 0; i -= 1) {
+    const el = elements[i];
+    if (!hitTest(el, p, tol)) continue;
+    if (!isBoundText(el)) return el;
+    const container = elements.find((c) => c.id === el.containerId);
+    if (container) return container;
+  }
+  return null;
+}
+
+export function elementsInBox(elements: CanvasElement[], box: Bounds): CanvasElement[] {
+  return elements.filter(
+    (el) =>
+      el.x + el.w >= box.x &&
+      el.x <= box.x + box.w &&
+      el.y + el.h >= box.y &&
+      el.y <= box.y + box.h,
+  );
+}
