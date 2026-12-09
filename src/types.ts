@@ -1,5 +1,4 @@
-// Mirrors kaori-app's src/types/data.ts. Kept in lockstep by hand for now — if the two
-// ever drift, kaori-app's copy is the source of truth (it's the older, production app).
+// The single source of truth for Kaori's data types, shared by kaori-app and kaori-desktop.
 
 export type Folder = {
   id: string;
@@ -36,21 +35,6 @@ export type Profile = {
 };
 
 export const DEFAULT_PROFILE: Profile = { name: 'Mali', initial: 'm' };
-
-// The list-row metadata for a drawing. Deliberately holds no scene data: scenes are
-// large, only ever opened one at a time, and live behind CanvasSceneStorage instead —
-// so listing canvases never parses a single stroke. Field conventions otherwise match
-// Note/Task/Routine exactly (id/createdAt/pinned/archived/links).
-export type Canvas = {
-  id: string;
-  title: string;
-  folder: string | null;
-  createdAt: string;
-  updatedAt: string;
-  pinned: boolean;
-  archived?: boolean;
-  links: Record<string, string>;
-};
 
 export type Task = {
   id: string;
