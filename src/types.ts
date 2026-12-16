@@ -13,6 +13,9 @@ export type Folder = {
   order?: number;
 };
 
+/** What a Note records. An entry of kind "action" is a Task, not a Note. */
+export type NoteKind = 'note' | 'experience' | 'mood';
+
 export type Note = {
   id: string;
   folder: string | null;
@@ -24,6 +27,7 @@ export type Note = {
   pinned: boolean;
   links: Record<string, string>;
   archived?: boolean;
+  kind?: NoteKind; // absent = 'note' (every note written before kinds existed)
 };
 
 // defaultFolder is deliberately not ported from kaori-app's Profile type — its picker

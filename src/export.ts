@@ -3,7 +3,7 @@ import type { Folder, Note, Task, Routine, Profile } from './types.js';
 export type ExportPayload = {
   exportedAt: string;
   folders: Pick<Folder, 'id' | 'name' | 'color' | 'note' | 'createdAt' | 'pinned' | 'archived' | 'order'>[];
-  notes: Pick<Note, 'id' | 'folder' | 'text' | 'time' | 'date' | 'createdAt' | 'tags' | 'pinned' | 'links' | 'archived'>[];
+  notes: Pick<Note, 'id' | 'folder' | 'text' | 'time' | 'date' | 'createdAt' | 'tags' | 'pinned' | 'links' | 'archived' | 'kind'>[];
   tasks: Pick<Task, 'id' | 'folder' | 'title' | 'dueDate' | 'reminderAt' | 'done' | 'createdAt' | 'pinned' | 'links' | 'archived'>[];
   routines: Pick<
     Routine,
@@ -26,8 +26,8 @@ export function buildExportPayload(data: {
     folders: data.folders.map(({ id, name, color, note, createdAt, pinned, archived, order }) => ({
       id, name, color, note, createdAt, pinned, archived, order,
     })),
-    notes: data.notes.map(({ id, folder, text, time, date, createdAt, tags, pinned, links, archived }) => ({
-      id, folder, text, time, date, createdAt, tags, pinned, links, archived,
+    notes: data.notes.map(({ id, folder, text, time, date, createdAt, tags, pinned, links, archived, kind }) => ({
+      id, folder, text, time, date, createdAt, tags, pinned, links, archived, kind,
     })),
     tasks: data.tasks.map(({ id, folder, title, dueDate, reminderAt, done, createdAt, pinned, links, archived }) => ({
       id, folder, title, dueDate, reminderAt, done, createdAt, pinned, links, archived,
