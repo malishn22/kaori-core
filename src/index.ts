@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './kinds.js';
 export * from './storage/StorageAdapter.js';
 export * from './storage/SettingsStorage.js';
 export * from './storage/ProfileStorage.js';
@@ -8,6 +9,7 @@ export * from './actions/createNoteActions.js';
 export * from './actions/createTaskActions.js';
 export * from './actions/createRoutineActions.js';
 export * from './actions/createFolderActions.js';
+export * from './actions/createConvertActions.js';
 export * from './format/noteFormat.js';
 export * from './format/links.js';
 export * from './format/previewFormat.js';

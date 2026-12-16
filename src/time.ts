@@ -15,6 +15,23 @@ export function dateKey(date: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+export function isSameDay(a: Date, b: Date): boolean {
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
+}
+
+// Minimal mirror of kaori-app's utils/time.ts computeDisplayStrings — just enough for
+// the Note.time/Note.date display fields. Not a full port of that util.
+export function computeDisplayStrings(iso: string): { time: string; date: string } {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return { time, date };
+}
+
 /** Next Date matching the given weekday+time — today if still upcoming, otherwise next week. */
 export function nextOccurrence(dayOfWeek: number, hour: number, minute: number): Date {
   const now = new Date();

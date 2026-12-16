@@ -1,12 +1,13 @@
-import type { Note } from '../types.js';
+import type { Note, NoteKind } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { computeDisplayStrings } from '../time.js';
 
 // Platform-agnostic rewrite of kaori-app's src/providers/actions/noteActions.ts pattern:
 // same operation shapes, decoupled from React state setters and AsyncStorage specifics.
 // Operates purely against a StorageAdapter<Note> — the caller owns how results get back
 // into UI state (e.g. a refetch, or its own store).
 export function createNoteActions(storage: StorageAdapter<Note>) {
-  async function addNote(text: string, folderId: string | null): Promise<Note> {
+  async function addNote(text: string, folderId: string | null, kind: NoteKind = 'note'): Promise<Note> {
     const createdAt = new Date().toISOString();
     const { time, date } = computeDisplayStrings(createdAt);
     const note: Note = {
@@ -19,6 +20,7 @@ export function createNoteActions(storage: StorageAdapter<Note>) {
       tags: [],
       pinned: false,
       links: {},
+      kind,
     };
     await storage.create(note);
     return note;
@@ -26,7 +28,7 @@ export function createNoteActions(storage: StorageAdapter<Note>) {
 
   async function updateNote(
     id: string,
-    patch: Partial<Pick<Note, 'text' | 'folder' | 'pinned' | 'links'>>,
+    patch: Partial<Pick<Note, 'text' | 'folder' | 'pinned' | 'links' | 'kind'>>,
   ): Promise<void> {
     await storage.update(id, patch);
   }
@@ -55,13 +57,4 @@ export function createNoteActions(storage: StorageAdapter<Note>) {
 
 function createId(): string {
   return Date.now().toString();
-}
-
-// Minimal mirror of kaori-app's utils/time.ts computeDisplayStrings — just enough for
-// the Note.time/Note.date display fields. Not a full port of that util.
-function computeDisplayStrings(iso: string): { time: string; date: string } {
-  const d = new Date(iso);
-  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const date = d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-  return { time, date };
 }
