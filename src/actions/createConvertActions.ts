@@ -1,5 +1,6 @@
 import type { Note, Task } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { createId } from '../id.js';
 import { computeDisplayStrings } from '../time.js';
 
 // Turning a note into an action and back, as kaori-app's StoreProvider does: folder, pin and
@@ -8,7 +9,7 @@ import { computeDisplayStrings } from '../time.js';
 export function createConvertActions(noteStorage: StorageAdapter<Note>, taskStorage: StorageAdapter<Task>) {
   async function convertNoteToTask(note: Note): Promise<Task> {
     const task: Task = {
-      id: Date.now().toString(),
+      id: createId(),
       folder: note.folder,
       title: note.text,
       dueDate: null,
@@ -25,7 +26,7 @@ export function createConvertActions(noteStorage: StorageAdapter<Note>, taskStor
   async function convertTaskToNote(task: Task): Promise<Note> {
     const createdAt = new Date().toISOString();
     const note: Note = {
-      id: Date.now().toString(),
+      id: createId(),
       folder: task.folder,
       text: task.title,
       ...computeDisplayStrings(createdAt),

@@ -1,5 +1,6 @@
 import type { Note, NoteKind } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { createId } from '../id.js';
 import { computeDisplayStrings } from '../time.js';
 
 // Platform-agnostic rewrite of kaori-app's src/providers/actions/noteActions.ts pattern:
@@ -53,8 +54,4 @@ export function createNoteActions(storage: StorageAdapter<Note>) {
   }
 
   return { addNote, updateNote, deleteNote, archiveNote, pinNote };
-}
-
-function createId(): string {
-  return Date.now().toString();
 }

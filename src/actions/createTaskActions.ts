@@ -1,5 +1,6 @@
 import type { Task } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { createId } from '../id.js';
 
 // Platform-agnostic port of kaori-app's src/providers/actions/taskActions.ts, adapted
 // to StorageAdapter<Task> the same way createNoteActions was. Folder.updated bumping
@@ -57,8 +58,4 @@ export function createTaskActions(storage: StorageAdapter<Task>) {
   }
 
   return { addTask, updateTask, toggleTask, deleteTask, archiveTask, pinTask };
-}
-
-function createId(): string {
-  return Date.now().toString();
 }

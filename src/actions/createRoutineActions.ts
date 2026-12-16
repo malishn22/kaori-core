@@ -1,5 +1,6 @@
 import type { Routine } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { createId } from '../id.js';
 import { dateKey } from '../time.js';
 
 // Platform-agnostic port of kaori-app's src/providers/actions/routineActions.ts.
@@ -65,8 +66,4 @@ export function createRoutineActions(storage: StorageAdapter<Routine>) {
   }
 
   return { addRoutine, updateRoutine, toggleRoutineDone, deleteRoutine, archiveRoutine, pinRoutine };
-}
-
-function createId(): string {
-  return Date.now().toString();
 }

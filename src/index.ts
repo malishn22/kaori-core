@@ -14,3 +14,5 @@ export * from './format/noteFormat.js';
 export * from './format/links.js';
 export * from './format/previewFormat.js';
 export * from './time.js';
+export * from './id.js';
+export * from './sync/index.js';

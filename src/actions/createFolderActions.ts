@@ -1,5 +1,6 @@
 import type { Folder, Note, Task } from '../types.js';
 import type { StorageAdapter } from '../storage/StorageAdapter.js';
+import { createId } from '../id.js';
 
 // Platform-agnostic port of kaori-app's src/providers/actions/folderActions.ts.
 // deleteFolder/archiveFolder cascade to Notes and Tasks (routines have no folder
@@ -83,8 +84,4 @@ export function createFolderActions(
     archiveFolder,
     reorderFolders,
   };
-}
-
-function createId(): string {
-  return Date.now().toString();
 }

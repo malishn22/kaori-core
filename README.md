@@ -13,6 +13,7 @@ Both dev scripts build it first for that reason.
 ```bash
 npm run build     # tsc
 npm run dev       # tsc --watch
+npm test          # sync scenarios; kaori-server runs the same ones against the real server
 ```
 
 ## Layout
@@ -21,5 +22,6 @@ npm run dev       # tsc --watch
 | ------------------------------ | ---------------------------------------------------------------------- |
 | `types.ts`                     | `Note`, `Task`, `Routine`, `Folder`, `Profile` — list-level entities   |
 | `actions/`                     | CRUD action creators over a `StorageAdapter`, shared by both platforms |
+| `sync/`                        | The rules of sync, and the client that talks to kaori-server          |
 | `storage/`                     | Storage interfaces the platforms implement (SQLite, AsyncStorage)      |
 | `format/`, `theme/`, `time.ts` | Text formatting, tone/accent tokens, date helpers                      |
