@@ -1,14 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applyTranscript, beginDictation, followEdit } from '../dist/index.js';
+import {
+  applyTranscript,
+  beginDictation,
+  correctPhrase,
+  followEdit,
+  moveCursor,
+  previewRanges,
+} from '../dist/index.js';
 
 // An editor being dictated into: hear() is the recognizer, type() is the user.
 function editor(text = '', cursor = text.length) {
   let dictation = beginDictation(cursor);
   return {
-    hear(transcript, isFinal = false) {
-      ({ text, dictation } = applyTranscript(text, dictation, transcript, isFinal));
+    hear(transcript, isFinal = false, waitingId = undefined) {
+      ({ text, dictation } = applyTranscript(text, dictation, transcript, isFinal, waitingId));
       return text;
+    },
+    correct(id, correction) {
+      ({ text, dictation } = correctPhrase(text, dictation, id, correction));
+      return text;
+    },
+    preview: () => previewRanges(dictation).map(({ start, end }) => text.slice(start, end)),
+    tap(cursor) {
+      dictation = moveCursor(text, dictation, cursor);
     },
     type(next) {
       dictation = followEdit(text, next, dictation);
@@ -101,4 +116,74 @@ test('capitals that belong there stay', () => {
   assert.equal(editor('[ ] ').hear('Buy milk'), '[ ] Buy milk');
   assert.equal(editor('- ').hear('Buy milk'), '- Buy milk');
   assert.equal(editor('so').hear('A lot'), 'so a lot');
+});
+
+test('only the live phrase is a preview, until it is final', () => {
+  const e = editor('so');
+  e.hear('one two');
+  assert.deepEqual(e.preview(), ['one two']);
+  e.hear('one two.', true);
+  assert.deepEqual(e.preview(), []);
+  e.hear('Three');
+  assert.deepEqual(e.preview(), ['Three']);
+  e.type('so one two. Three!');
+  assert.deepEqual(e.preview(), []);
+});
+
+test('corrections arrive in any order, also while the next phrase is spoken', () => {
+  const e = editor('', 0);
+  e.hear('Buy silk.', true, 1);
+  e.hear('And legs.', true, 2);
+  e.hear('Then call');
+  assert.deepEqual(e.preview(), ['Buy silk.', 'And legs.', 'Then call']);
+  assert.equal(e.correct(2, 'And some eggs.'), 'Buy silk. And some eggs. Then call');
+  assert.equal(e.correct(1, 'Buy milk.'), 'Buy milk. And some eggs. Then call');
+  assert.deepEqual(e.preview(), ['Then call']);
+  assert.equal(e.hear('Then call mum', true), 'Buy milk. And some eggs. Then call mum');
+});
+
+test('without a correction the phrase settles as it is', () => {
+  const e = editor();
+  e.hear('Buy silk.', true, 1);
+  assert.equal(e.correct(1, null), 'Buy silk.');
+  assert.deepEqual(e.preview(), []);
+  assert.equal(e.correct(1, 'Buy milk.'), 'Buy silk.');
+});
+
+test('a correction never undoes what was typed', () => {
+  const typedInto = editor();
+  typedInto.hear('Buy silk.', true, 1);
+  typedInto.type('Buy red silk.');
+  assert.equal(typedInto.correct(1, 'Buy milk.'), 'Buy red silk.');
+
+  const typedWhileLive = editor();
+  typedWhileLive.hear('buy silk');
+  typedWhileLive.type('buy silk (2)');
+  typedWhileLive.hear('buy silk today', true, 1);
+  assert.equal(typedWhileLive.correct(1, 'Buy milk today.'), 'buy silk (2) today');
+
+  const typedElsewhere = editor('list: ');
+  typedElsewhere.hear('Buy silk.', true, 1);
+  typedElsewhere.type('My list: Buy silk.');
+  assert.equal(typedElsewhere.correct(1, 'Buy milk.'), 'My list: Buy milk.');
+});
+
+test('a correction goes on with the sentence too', () => {
+  const e = editor('I need to', 9);
+  e.hear('By milk', true, 1);
+  assert.equal(e.correct(1, 'Buy milk'), 'I need to buy milk');
+});
+
+test('moving the cursor sends the next words there', () => {
+  const e = editor();
+  e.hear('I went home.', true);
+  e.tap(6);
+  assert.equal(e.hear('Back'), 'I went back home.');
+});
+
+test('moving the cursor mid-phrase leaves what was said and repeats nothing', () => {
+  const e = editor('start end.', 10);
+  e.hear('one two');
+  e.tap(5);
+  assert.equal(e.hear('one two three'), 'start three end. one two');
 });
