@@ -11,6 +11,7 @@ export * from './actions/createRoutineActions.js';
 export * from './actions/createFolderActions.js';
 export * from './actions/createConvertActions.js';
 export * from './format/noteFormat.js';
+export * from './format/dictation.js';
 export * from './format/links.js';
 export * from './format/previewFormat.js';
 export * from './time.js';
